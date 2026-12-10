@@ -6,8 +6,10 @@
 .pytest_cache
 *.log
 /tmp
-# 本地预编译产物不进构建上下文（镜像内由 builder 阶段从源码重新编译）
+# 本地预编译产物不进构建上下文（镜像内由 builder 阶段从 C 源码重新编译）
 sample/recorder
-# 但保留源码与构建脚本
+sample/frame_book
+# 但保留 C 源码与构建/校验脚本
 !sample/recorder_sample.c
+!sample/frame_book_sample.c
 !scripts/

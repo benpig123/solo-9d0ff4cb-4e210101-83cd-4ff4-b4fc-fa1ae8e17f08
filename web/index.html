@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>录波台换核诊断 API</title>
+<title>录波台诊断 API · 换核 + 帧簿快照</title>
 <style>
   :root {
     --bg: #0d1117; --panel: #161b22; --panel2: #1c2330; --line: #2d333b;
@@ -95,17 +95,114 @@
   .warn-line { color:var(--warn); font-size:13px; margin-top:8px; }
   footer { color:var(--muted); font-size:12px; text-align:center; padding:10px 0 30px; }
   code { font-family:var(--mono); background:var(--panel2); padding:1px 5px; border-radius:4px; }
+  .tabs { display:flex; gap:8px; margin: 0 0 16px; flex-wrap:wrap; }
+  .tab-btn { background:var(--panel); color:var(--muted); border:1px solid var(--line);
+    border-radius:10px 10px 0 0; padding:11px 22px; font-size:14px; font-weight:600; cursor:pointer;
+    border-bottom:2px solid transparent; }
+  .tab-btn.active { color:var(--txt); background:var(--panel); border-color:var(--accent);
+    border-bottom-color:var(--accent); }
+  .tab-btn:hover { color:var(--txt); }
+  .step-row { display:flex; gap:10px; flex-wrap:wrap; margin-top:12px; }
+  button.step { background:var(--panel2); color:var(--txt); border:1px solid var(--line);
+    border-radius:8px; padding:9px 14px; font-size:13px; cursor:pointer; }
+  button.step:hover:not(:disabled) { border-color:var(--accent); color:#cfe3ff; }
+  button.step:disabled { opacity:.45; cursor:not-allowed; }
+  button.step.danger:hover:not(:disabled) { border-color:var(--bad); color:#ffb4ae; }
+  .snap-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin:10px 0; }
+  .kv { background:var(--panel2); border:1px solid var(--line); border-radius:8px; padding:9px 12px; }
+  .kv .k { font-size:11px; color:var(--muted); }
+  .kv .v { font-family:var(--mono); font-size:15px; margin-top:2px; word-break:break-all; }
+  .attempt-card { border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-top:12px; background:var(--panel); }
+  .attempt-card.timeout { border-color:rgba(248,81,73,.5); }
+  .attempt-card.completed { border-color:rgba(63,185,80,.4); }
+  .attempt-card.failed { border-color:rgba(210,153,34,.5); }
+  .frame-chip { display:inline-flex; align-items:center; gap:6px; background:var(--panel2);
+    border:1px solid var(--line); border-radius:7px; padding:4px 10px; margin:3px; font-family:var(--mono); font-size:12px; }
+  .frame-chip b { color:var(--accent); }
+  .logbox { background:#0a0e14; border:1px solid var(--line); border-radius:8px; padding:10px 12px;
+    font-family:var(--mono); font-size:12px; color:#c9d4e0; max-height:260px; overflow:auto; white-space:pre-wrap; margin-top:10px; }
+  input[type=text] { background:var(--panel2); color:var(--txt); border:1px solid var(--line);
+    border-radius:7px; padding:8px 10px; font-size:14px; font-family:var(--mono); min-width:260px; flex:1; }
 </style>
 </head>
 <body>
 <header>
-  <h1>🎛️ 录波台 · 主线程换核诊断</h1>
-  <span class="sub">自有 Linux ELF 样例实跑 · sched_setaffinity / sched_getaffinity 实测</span>
+  <h1>🎛️ 录波台诊断台</h1>
+  <span class="sub">自有 Linux ELF 样例实跑 · 换核迁移 / 帧簿快照死锁与护航</span>
   <span style="flex:1"></span>
   <span id="svc-dot" class="dot"></span><span id="svc-status" class="sub">检查服务中…</span>
 </header>
 
 <main>
+  <nav class="tabs">
+    <button class="tab-btn active" data-tab="snapshot" id="tab-btn-snapshot">📸 帧簿在线快照诊断（新）</button>
+    <button class="tab-btn" data-tab="migration" id="tab-btn-migration">🧵 主线程换核诊断</button>
+  </nav>
+
+  <!-- ================= 帧簿快照诊断 ================= -->
+  <div id="tab-snapshot">
+    <section class="panel grid" style="margin-bottom:16px">
+      <h2>一键完整剧本 <span class="tag">POST /api/diagnose（body 带 frames）/ POST /api/snapshot/diagnose</span></h2>
+      <div class="controls">
+        <div class="field" style="flex:1;min-width:280px">
+          <label>每轮 8 个帧值（逗号分隔；也支持 JSON 数组）</label>
+          <input type="text" id="snap-frames" value="11,22,33,44,55,66,77,88">
+        </div>
+        <div class="field">
+          <label>第4帧原样超时 ms</label>
+          <input type="number" id="snap-raw-timeout" value="600" min="100" max="10000" step="100" style="min-width:110px">
+        </div>
+        <div class="field">
+          <button class="primary" id="snap-once-btn">运行快照剧本</button>
+        </div>
+      </div>
+      <div class="muted" style="font-size:12px;margin-top:10px">
+        剧本：第2帧写完 raw 快照→前2帧；第4帧改写中途 raw 限时超时（子进程仅 1 线程、采样 TID 父有子无、清理无僵尸）；
+        同点 escort 护航→前3帧；放行后写完 8 帧、父进程退出 0。
+      </div>
+      <div id="snap-once-result"></div>
+    </section>
+
+    <section class="panel grid" style="margin-bottom:16px">
+      <h2>交互式轮次 <span class="tag">POST /api/runs · /api/runs/&lt;id&gt;/snapshot|control</span></h2>
+      <div class="controls">
+        <div class="field" style="flex:1;min-width:280px">
+          <label>8 个帧值（逗号分隔）</label>
+          <input type="text" id="run-frames" value="11,22,33,44,55,66,77,88">
+        </div>
+        <div class="field">
+          <label>raw 超时 ms</label>
+          <input type="number" id="run-raw-timeout" value="500" min="100" max="10000" step="100" style="min-width:110px">
+        </div>
+        <div class="field">
+          <button class="primary" id="run-create-btn">创建挂起轮次</button>
+        </div>
+      </div>
+      <div class="step-row" id="run-steps" style="display:none">
+        <button class="step" id="step-snap2">① 第2帧后 · 原样快照</button>
+        <button class="step" id="step-release2">② 放行第2帧闸门 → 到第4帧中途</button>
+        <button class="step danger" id="step-raw4">③ 第4帧中途 · 原样限时快照</button>
+        <button class="step" id="step-escort4">④ 同点 · 护航快照</button>
+        <button class="step" id="step-release4">⑤ 放行第4帧 → 写完8帧</button>
+        <button class="step danger" id="step-shutdown">⑥ 关闭父进程</button>
+        <button class="ghost" id="run-refresh">刷新状态</button>
+      </div>
+      <div id="run-view" style="margin-top:14px"></div>
+      <div id="run-attempts"></div>
+      <div class="logbox hidden" id="run-log"></div>
+    </section>
+
+    <section class="panel hidden" id="snap-raw-panel">
+      <h2>快照剧本原始 JSON 报告
+        <span style="flex:1"></span>
+        <button class="ghost" id="snap-copy-json">复制 JSON</button>
+      </h2>
+      <pre class="json" id="snap-raw-json"></pre>
+    </section>
+  </div>
+
+  <!-- ================= 换核诊断（原有控制台） ================= -->
+  <div id="tab-migration" class="hidden">
   <section class="panel grid" style="margin-bottom:16px">
     <h2>试跑参数 <span class="tag">POST /api/diagnose</span></h2>
     <div class="controls">
@@ -153,11 +250,13 @@
     </h2>
     <pre class="json" id="raw-json"></pre>
   </section>
+  </div><!-- /tab-migration -->
 </main>
 
 <footer>
-  诊断服务仅使用 Python 标准库 · ELF 样例源码 <code>sample/recorder_sample.c</code> ·
-  启动：<code>docker compose up --build</code> 或 <code>python3 -m service.server</code>
+  诊断服务仅使用 Python 标准库 · ELF 样例源码 <code>sample/recorder_sample.c</code> 与
+  <code>sample/frame_book_sample.c</code> · 启动：<code>docker compose up --build</code>
+  或 <code>python3 -m service.server</code>
 </footer>
 
 <script>
@@ -308,9 +407,9 @@ async function loadCores() {
     }
     const h = await (await fetch('/api/health')).json();
     const dot = $('#svc-dot'), st = $('#svc-status');
-    if (h.status==='ok' && h.elf_sample?.exists) {
+    if (h.status==='ok' && h.elf_sample?.exists && h.frame_book_sample?.exists) {
       dot.className = 'dot ok';
-      st.textContent = `服务正常 · ELF ${h.elf_sample.elf_class}/${h.elf_sample.elf_machine} sha256=${(h.elf_sample.sha256||'').slice(0,12)}…`;
+      st.textContent = `服务正常 · 换核 ELF ${h.elf_sample.elf_class}/${h.elf_sample.elf_machine} · 快照 ELF ${h.frame_book_sample.elf_class}/${h.frame_book_sample.elf_machine}`;
     } else {
       dot.className = 'dot bad'; st.textContent = '服务或 ELF 异常';
     }
@@ -348,6 +447,238 @@ $('#copy-json').addEventListener('click', async () => {
     $('#copy-json').textContent = '已复制 ✓'; setTimeout(()=>$('#copy-json').textContent='复制 JSON', 1500);
   } catch { $('#copy-json').textContent = '复制失败'; }
 });
+
+/* ================= 页签切换 ================= */
+$$('.tab-btn').forEach(btn => btn.addEventListener('click', () => {
+  $$('.tab-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  const tab = btn.dataset.tab;
+  $('#tab-snapshot').classList.toggle('hidden', tab !== 'snapshot');
+  $('#tab-migration').classList.toggle('hidden', tab !== 'migration');
+}));
+
+/* ================= 帧簿快照诊断控制台 ================= */
+function parseFrameValues(text) {
+  const t = (text || '').trim();
+  if (!t) throw new Error('请输入 8 个帧值');
+  if (t.startsWith('[')) {
+    const arr = JSON.parse(t);
+    if (!Array.isArray(arr) || arr.length !== 8) throw new Error('JSON 数组必须恰好 8 项');
+    return arr;
+  }
+  const parts = t.split(',').map(s => s.trim()).filter(Boolean);
+  if (parts.length !== 8) throw new Error(`需要 8 个帧值，当前 ${parts.length} 个`);
+  return parts.map(p => {
+    if (p === 'true') return true;
+    if (p === 'false') return false;
+    if (p === 'null') return null;
+    if (/^-?\d+(\.\d+)?$/.test(p)) return Number(p);
+    return p.replace(/^["']|["']$/g, '');
+  });
+}
+async function apiJson(method, path, body) {
+  const opts = { method, headers: {} };
+  if (body !== undefined) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  const resp = await fetch(path, opts);
+  let data = null;
+  try { data = await resp.json(); } catch { data = { error: '非 JSON 响应', status: resp.status }; }
+  if (!resp.ok && data.error) throw Object.assign(new Error(data.message || data.error), { data, status: resp.status });
+  return data;
+}
+function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function valueChips(frames) {
+  if (!frames || !frames.length) return '<span class="muted">无</span>';
+  return frames.map(f => {
+    const v = typeof f === 'object' && 'value' in f ? f.value : f;
+    const n = typeof f === 'object' && 'frame' in f ? f.frame : null;
+    return `<span class="frame-chip">${n ? `<b>第${n}帧</b>` : ''}${esc(JSON.stringify(v))}</span>`;
+  }).join('');
+}
+function badge(ok, okText, badText) {
+  return `<span class="badge ${ok ? 'ok' : 'bad'}">${ok ? okText : badText}</span>`;
+}
+function snapAttemptCard(a) {
+  const cls = a.result === 'timeout' ? 'timeout' : (a.result === 'completed' ? 'completed' : 'failed');
+  const c = a.cleanup || {};
+  const t = a.timeout || {};
+  return `<div class="attempt-card ${cls}">
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <b>尝试 #${a.seq} · ${esc(a.mode_zh || a.mode)}</b>
+      ${a.result === 'timeout' ? '<span class="badge bad">超时 timeout</span>'
+        : a.result === 'completed' ? '<span class="badge ok">子进程正常退出</span>'
+        : '<span class="badge warn">失败</span>'}
+      <span class="muted" style="font-family:var(--mono);font-size:12px">${esc(a.attempt_id)}</span>
+      <span style="flex:1"></span>
+      <span class="muted" style="font-size:12px">${a.elapsed_ms} ms</span>
+    </div>
+    <div class="snap-grid">
+      <div class="kv"><div class="k">父进程 PID</div><div class="v">${a.parent_pid}</div></div>
+      <div class="kv"><div class="k">快照子进程 PID</div><div class="v">${a.child_pid}</div></div>
+      <div class="kv"><div class="k">超时前子进程存活线程数</div>
+        <div class="v">${a.child_live_threads_before_timeout ?? '—'}</div></div>
+      <div class="kv"><div class="k">采样 TID ${a.sampler_tid} · 在父进程</div>
+        <div class="v">${badge(a.sampler_tid_in_parent === true, '存在', '不存在')}</div></div>
+      <div class="kv"><div class="k">采样 TID · 在子进程</div>
+        <div class="v">${badge(a.sampler_tid_in_child === false, '不存在（符合 fork 语义）', '存在')}</div></div>
+      <div class="kv"><div class="k">子进程等待通道 / 状态</div>
+        <div class="v" style="font-size:12px">${esc(a.child_wchan_at_timeout || '—')} / ${esc(a.child_state_at_timeout || '—')}</div></div>
+      <div class="kv"><div class="k">退出码 / 信号</div>
+        <div class="v">${a.exit_code ?? '—'}${a.signaled ? ` / SIG${a.signaled}` : ''}</div></div>
+      <div class="kv"><div class="k">清理后无存活/僵尸</div>
+        <div class="v">${badge(c.no_live_or_zombie_left === true, '是', '否')}</div></div>
+    </div>
+    <div style="margin-top:6px"><span class="muted" style="font-size:12px">快照文件：</span>
+      ${a.snapshot_file?.exists
+        ? `存在 · ${a.snapshot_file.bytes} B · sha256 ${(a.snapshot_file.sha256||'').slice(0,16)}…`
+        : '<span class="badge bad">未产出文件</span>'}
+      ${a.valid_snapshot_updated ? '<span class="badge ok" style="margin-left:8px">已更新有效快照</span>' : ''}
+    </div>
+    ${a.snapshot_file?.frames?.length ? `<div style="margin-top:6px">${valueChips(a.snapshot_file.frames)}</div>` : ''}
+    <div class="muted" style="font-size:12px;margin-top:8px">${esc(a.message_zh || '')}</div>
+  </div>`;
+}
+function renderSnapReport(rep) {
+  $('#snap-raw-json').textContent = JSON.stringify(rep, null, 2);
+  $('#snap-raw-panel').classList.remove('hidden');
+  const rows = (rep.assertions || []).map(a =>
+    `<tr><td>${a.passed ? '✅' : '❌'}</td><td>${esc(a.name)}</td></tr>`).join('');
+  const s2 = rep.stages?.mid_frame_raw_timeout?.attempt || {};
+  const s3 = rep.stages?.mid_frame_escort || {};
+  $('#snap-once-result').innerHTML = `
+    <div style="margin-top:14px">
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        ${rep.passed ? '<span class="badge ok">剧本全部断言通过</span>'
+                     : '<span class="badge bad">存在未通过断言</span>'}
+        <span class="badge info">round ${esc(rep.round_id)}</span>
+        <span class="muted" style="font-size:12px">总耗时 ${rep.duration_total_ms} ms ·
+          父 PID ${rep.processes?.parent_pid} · 采样 TID ${rep.processes?.sampler_tid} ·
+          父退出码 ${rep.processes?.parent_exit_code}</span>
+      </div>
+      <div class="verdict ${rep.passed ? 'free' : 'impossible'}" style="margin-top:12px">
+        <h3>${rep.passed ? '📸 快照死锁已复现，护航模式验证成功' : '⚠️ 剧本存在失败项'}</h3>
+        <div>${esc(rep.conclusion_zh || '')}</div>
+      </div>
+      <div class="snap-grid">
+        <div class="kv"><div class="k">阶段1 第2帧 raw 有效帧</div><div class="v">2 帧</div></div>
+        <div class="kv"><div class="k">阶段2 raw 超时子进程线程数</div><div class="v">${s2.child_live_threads_before_timeout ?? '—'}</div></div>
+        <div class="kv"><div class="k">阶段2 父子 PID</div><div class="v" style="font-size:13px">${s2.parent_pid} / ${s2.child_pid}</div></div>
+        <div class="kv"><div class="k">阶段3 escort 有效帧</div><div class="v">${s3.valid_snapshot_after?.frame_count ?? 3} 帧</div></div>
+        <div class="kv"><div class="k">最终有效快照</div><div class="v" style="font-size:13px">[${(rep.valid_snapshot?.values||[]).map(v=>JSON.stringify(v)).join(', ')}]</div></div>
+        <div class="kv"><div class="k">全局清理</div><div class="v">${rep.cleanup_summary?.no_live_or_zombie_process ? '无残留/僵尸' : '有残留'}</div></div>
+      </div>
+      <details open><summary class="muted" style="cursor:pointer;font-size:12px">断言清单（${(rep.assertions||[]).filter(a=>a.passed).length}/${(rep.assertions||[]).length}）</summary>
+        <table><thead><tr><th style="width:40px"></th><th>断言</th></tr></thead><tbody>${rows}</tbody></table></details>
+      <h2 style="margin:16px 0 0">三次快照尝试实测卡片</h2>
+      ${(rep.attempts||[]).map(snapAttemptCard).join('')}
+    </div>`;
+  $('#snap-raw-panel').scrollIntoView({behavior:'smooth', block:'nearest'});
+}
+$('#snap-once-btn').addEventListener('click', async () => {
+  const btn = $('#snap-once-btn');
+  let frames;
+  try { frames = parseFrameValues($('#snap-frames').value); }
+  catch (e) { $('#snap-once-result').innerHTML = `<div class="warn-line">${esc(e.message)}</div>`; return; }
+  btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 剧本运行中（约 1~2s）…';
+  try {
+    const rep = await apiJson('POST', '/api/diagnose', {
+      frames, raw_timeout_ms: Number($('#snap-raw-timeout').value) || 600,
+    });
+    renderSnapReport(rep);
+  } catch (e) {
+    $('#snap-once-result').innerHTML = `<div class="verdict impossible" style="margin-top:12px"><h3>请求失败</h3><div>${esc(e.message)}</div></div>`;
+  } finally { btn.disabled = false; btn.textContent = '运行快照剧本'; }
+});
+$('#snap-copy-json').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText($('#snap-raw-json').textContent);
+    $('#snap-copy-json').textContent = '已复制 ✓'; setTimeout(()=>$('#snap-copy-json').textContent='复制 JSON', 1500);
+  } catch {}
+});
+
+/* ---- 交互式轮次 ---- */
+let curRunId = null;
+function runLog(msg) {
+  const box = $('#run-log');
+  box.classList.remove('hidden');
+  box.textContent += `[${new Date().toLocaleTimeString()}] ${msg}\n`;
+  box.scrollTop = box.scrollHeight;
+}
+function renderRunView(v) {
+  const gate = v.suspended_at;
+  const stateBadge = { suspended: ['warn','挂起中'], running: ['info','推进中'],
+    completed: ['ok','已完成'], closed: ['ok','父进程已退出'], starting: ['info','启动中'] }[v.state] || ['info', v.state];
+  const chips = (v.frames?.expected || []).map(f => {
+    const done = (v.progress?.written_frames || []).includes(f);
+    const val = v.frames?.values?.[f-1];
+    return `<span class="frame-chip ${done ? 'done' : ''}" style="${done?'border-color:var(--ok)':''}"><b>${f}</b>${esc(JSON.stringify(val))}${done?' ✓':''}</span>`;
+  }).join('');
+  const vs = v.valid_snapshot;
+  $('#run-view').innerHTML = `
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <span class="badge ${stateBadge[0]}">${stateBadge[1]}</span>
+      <span class="badge info">${esc(v.round_id)}</span>
+      <span class="muted" style="font-family:var(--mono);font-size:12px">父 PID ${v.parent_pid} · 主 TID ${v.main_tid} · 采样 TID ${v.sampler_tid}</span>
+      <span style="flex:1"></span>
+      <span class="muted" style="font-size:12px">${esc(v.message_zh || '')}</span>
+    </div>
+    <div style="margin-top:10px">${chips}</div>
+    <div class="snap-grid">
+      <div class="kv"><div class="k">当前挂起点</div>
+        <div class="v" style="font-size:13px">${gate ? `${gate.point === 'mid_rewrite' ? '第'+gate.frame+'帧改写中途（持锁='+gate.book_lock_held+'）' : '第'+gate.frame+'帧写完后（锁已释放）'}` : '无'}</div></div>
+      <div class="kv"><div class="k">进度</div><div class="v">${v.progress?.completed_count ?? 0}/8（${v.progress?.percent ?? 0}%）</div></div>
+      <div class="kv"><div class="k">父进程退出码</div><div class="v">${v.parent_exit_code ?? '存活'}</div></div>
+      <div class="kv"><div class="k">有效快照</div>
+        <div class="v" style="font-size:13px">${vs ? `${vs.frame_count} 帧 [${vs.values.map(x=>JSON.stringify(x)).join(', ')}]` : '尚无'}</div></div>
+    </div>`;
+  $('#run-attempts').innerHTML = (v.snapshot_attempts || []).map(snapAttemptCard).join('');
+}
+async function refreshRun() {
+  if (!curRunId) return;
+  const v = await apiJson('GET', `/api/runs/${curRunId}`);
+  renderRunView(v);
+  return v;
+}
+async function runAction(path, body, label) {
+  try {
+    runLog(`→ ${label} ${path}`);
+    const data = await apiJson('POST', path, body ?? {});
+    if (data?.attempt_id) runLog(`← 尝试 ${data.attempt_id} 结果=${data.result} child=${data.child_pid}`);
+    if (data?.transition?.next) runLog(`← 转移=${data.transition.next} ${JSON.stringify(data.transition.gate || data.transition.frames_completed || '')}`);
+    if (data?.parent_exit_code !== undefined) runLog(`← 父进程退出码=${data.parent_exit_code}`);
+    await refreshRun();
+  } catch (e) {
+    runLog(`✗ ${label} 失败: ${e.message}`);
+    $('#run-attempts').insertAdjacentHTML('afterbegin',
+      `<div class="attempt-card failed"><b>请求失败：</b>${esc(e.message)} <pre class="json" style="max-height:160px">${esc(JSON.stringify(e.data||{},null,2))}</pre></div>`);
+  }
+}
+$('#run-create-btn').addEventListener('click', async () => {
+  let frames;
+  try { frames = parseFrameValues($('#run-frames').value); }
+  catch (e) { runLog('✗ ' + e.message); return; }
+  const btn = $('#run-create-btn'); btn.disabled = true;
+  try {
+    const v = await apiJson('POST', '/api/runs', {
+      frames, raw_timeout_ms: Number($('#run-raw-timeout').value) || 500,
+    });
+    curRunId = v.round_id;
+    $('#run-steps').style.display = 'flex';
+    $('#run-log').classList.remove('hidden');
+    $('#run-log').textContent = '';
+    runLog(`已创建轮次 ${curRunId}，状态=${v.state}，挂点=${JSON.stringify(v.suspended_at)}`);
+    renderRunView(v);
+  } catch (e) { runLog(`✗ 创建轮次失败: ${e.message}`); }
+  finally { btn.disabled = false; }
+});
+$('#step-snap2').addEventListener('click', () => curRunId && runAction(`/api/runs/${curRunId}/snapshot`, { mode: 'raw' }, '第2帧后 raw 快照'));
+$('#step-release2').addEventListener('click', () => curRunId && runAction(`/api/runs/${curRunId}/control`, { action: 'release' }, '放行 after-2'));
+$('#step-raw4').addEventListener('click', () => curRunId && runAction(`/api/runs/${curRunId}/snapshot`, { mode: 'raw', timeout_ms: Number($('#run-raw-timeout').value) || 500 }, '第4帧中途 raw 限时'));
+$('#step-escort4').addEventListener('click', () => curRunId && runAction(`/api/runs/${curRunId}/snapshot`, { mode: 'escort' }, '第4帧中途 escort'));
+$('#step-release4').addEventListener('click', () => curRunId && runAction(`/api/runs/${curRunId}/release`, {}, '放行 mid-4'));
+$('#step-shutdown').addEventListener('click', () => curRunId && runAction(`/api/runs/${curRunId}/shutdown`, {}, '关闭父进程'));
+$('#run-refresh').addEventListener('click', () => refreshRun().catch(e => runLog('刷新失败: ' + e.message)));
 
 loadCores();
 </script>

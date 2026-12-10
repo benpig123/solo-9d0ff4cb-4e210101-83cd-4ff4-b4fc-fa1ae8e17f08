@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # 一键全量验证：
-#   1. 编译自有 Linux ELF 样例
-#   2. 运行 unittest 端到端套件（真实跑 ELF 两轮 + HTTP  wiring + 单核限制）
-#   3. CLI 跑 both 并用 scripts/check_report.py 校验契约
-#   4. 启动 HTTP API，curl 验证 health/cores/控制台/两种迁移
-#   5. 在 taskset -c 0 单核亲和性下启动第二个实例，验证“无法试跑”
+#   1. 编译两个自有 Linux ELF 样例（recorder 换核 + frame_book 帧簿快照）
+#   2. 运行 unittest 端到端套件（换核 15 例 + 快照 14 例，真实跑 ELF）
+#   3. CLI 换核 both + 帧簿快照剧本，分别用 check_report /
+#      check_snapshot_report 校验契约
+#   4. 启动 HTTP API，curl 验证 health/cores/控制台/两种换核/快照 HTTP 叙事
+#   5. 在 taskset -c 0 单核亲和性下启动第二个实例，验证换核“无法试跑”
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -25,23 +26,29 @@ cleanup() {
 trap cleanup EXIT
 
 echo "==================================================================="
-echo "[1/5] 编译 ELF 样例"
+echo "[1/6] 编译 ELF 样例（recorder + frame_book）"
 echo "==================================================================="
 bash scripts/build_sample.sh gcc
 
 echo "==================================================================="
-echo "[2/5] unittest 端到端套件"
+echo "[2/6] unittest 端到端套件（换核 15 例 + 帧簿快照 14 例）"
 echo "==================================================================="
 python3 -m unittest discover -s tests -v
 
 echo "==================================================================="
-echo "[3/5] CLI 两种模式实跑 + 契约校验"
+echo "[3/6] CLI 换核 both + 帧簿快照剧本，契约校验"
 echo "==================================================================="
 python3 -m service.cli --mode both --quiet > "$WORK/both.json" 2>"$WORK/cli.err"
 python3 scripts/check_report.py "$WORK/both.json"
 
+# 帧簿在线快照诊断：一键完整剧本（真实 frame_book ELF：raw 超时 + escort 护航）
+python3 -m service.snapshot_cli --frames 11,22,33,44,55,66,77,88 \
+    --raw-timeout-ms 500 --quiet --out "$WORK/snapshot.json" \
+    >"$WORK/snapshot.stdout" 2>"$WORK/snapshot.err"
+python3 scripts/check_snapshot_report.py "$WORK/snapshot.json"
+
 echo "==================================================================="
-echo "[4/5] 启动 HTTP API 并 curl 验证"
+echo "[4/6] 启动 HTTP API 并 curl 验证（换核 + 帧簿快照交互叙事）"
 echo "==================================================================="
 python3 -m service.server --host 127.0.0.1 --port "$PORT" \
     >"$WORK/server.log" 2>&1 &
@@ -74,8 +81,12 @@ python3 scripts/check_report.py "$WORK/http_group.json"
 curl -sf "http://127.0.0.1:$PORT/api/diagnose?mode=main_only" > "$WORK/http_get.json"
 python3 scripts/check_report.py "$WORK/http_get.json" | head -1
 
+# 帧簿在线快照诊断：HTTP 一键剧本 + 完整交互式叙事（题目规定的四阶段）
+python3 scripts/verify_snapshot_http.py "http://127.0.0.1:$PORT" 500 \
+    2>&1 | tee "$WORK/snapshot_http.log"
+
 echo "==================================================================="
-echo "[5/5] 单核亲和性实例：必须报告无法试跑"
+echo "[5/6] 单核亲和性实例：换核诊断必须报告无法试跑（快照诊断不依赖多核）"
 echo "==================================================================="
 if command -v taskset >/dev/null 2>&1; then
   taskset -c 0 python3 -m service.server --host 127.0.0.1 --port "$PORT_ONE" \
